@@ -347,10 +347,19 @@ func responseFor(key operationKey) *http.Response {
 	return jsonResponse(op.Response.Status[0], map[string]any{})
 }
 
+// pendingOperations have no SDK method yet. The inbound rule methods are
+// added by the next PR in this stack, which removes this list.
+var pendingOperations = map[operationKey]bool{
+	opListRouteInboundRules:  true,
+	opCreateRouteInboundRule: true,
+	opUpdateRouteInboundRule: true,
+	opDeleteRouteInboundRule: true,
+}
+
 func TestEveryOperationHasAMethod(t *testing.T) {
 	calls := operationCalls()
-	if len(operations) != 86 || len(calls) != len(operations) {
-		t.Fatalf("%d operations, %d calls", len(operations), len(calls))
+	if len(operations) != 90 || len(calls)+len(pendingOperations) != len(operations) {
+		t.Fatalf("%d operations, %d calls, %d pending", len(operations), len(calls), len(pendingOperations))
 	}
 	keys := make([]string, 0, len(operations))
 	for key := range operations {
@@ -360,6 +369,12 @@ func TestEveryOperationHasAMethod(t *testing.T) {
 	for _, k := range keys {
 		key := operationKey(k)
 		call, ok := calls[key]
+		if pendingOperations[key] {
+			if ok {
+				t.Errorf("%s has an SDK method; remove it from pendingOperations", key)
+			}
+			continue
+		}
 		if !ok {
 			t.Errorf("%s has no SDK method", key)
 			continue
@@ -1590,6 +1605,170 @@ func TestProjectTrackingDomainOnProject(t *testing.T) {
 	}
 	if without.TrackingDomain != nil {
 		t.Fatalf("%+v", without.TrackingDomain)
+	}
+}
+
+func TestRouteInboundFilterSettings(t *testing.T) {
+	route := map[string]any{
+		"id":                         "route_1",
+		"name":                       "Support",
+		"route_type":                 "inbound",
+		"inbound_spam_threshold":     5.0,
+		"inbound_unmatched_action":   "quarantine",
+		"inbound_quarantine_malware": false,
+	}
+	client, fake := newTestClient(t, func(r recorded, _ int) *http.Response {
+		if r.Method == "GET" {
+			return jsonResponse(200, route)
+		}
+		return jsonResponse(200, map[string]any{"data": route, "message": "The route has been saved."})
+	})
+	ctx := context.Background()
+
+	created, err := client.Routes.Create(ctx, "project_1", StoreRouteData{
+		Name:                     "Support",
+		RouteType:                RouteTypeInbound,
+		InboundQuarantineMalware: Value(false),
+		InboundUnmatchedAction:   Value(InboundUnmatchedActionQuarantine),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Data.InboundUnmatchedAction == nil || *created.Data.InboundUnmatchedAction != InboundUnmatchedActionQuarantine ||
+		created.Data.InboundQuarantineMalware == nil || *created.Data.InboundQuarantineMalware {
+		t.Fatalf("%+v", created.Data)
+	}
+	if _, err := client.Routes.Update(ctx, "route_1", UpdateRouteData{InboundUnmatchedAction: Value(InboundUnmatchedActionReject), InboundQuarantineMalware: Value(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Routes.Update(ctx, "route_1", UpdateRouteData{InboundSettings: Value(UpdateRouteInboundSettingsData{
+		InboundUnmatchedAction:   Value(InboundUnmatchedActionSpamFilter),
+		InboundQuarantineMalware: Value(false),
+	})}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Routes.Update(ctx, "route_1", UpdateRouteData{Name: Value("Support")}); err != nil {
+		t.Fatal(err)
+	}
+	retrieved, err := client.Routes.Retrieve(ctx, "route_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *retrieved.InboundUnmatchedAction != InboundUnmatchedActionQuarantine || *retrieved.InboundQuarantineMalware {
+		t.Fatalf("%+v", retrieved)
+	}
+
+	requests := fake.all()
+	want := []struct{ method, path, body string }{
+		{"POST", "/projects/project_1/routes", `{"name":"Support","route_type":"inbound","inbound_quarantine_malware":false,"inbound_unmatched_action":"quarantine"}`},
+		{"PUT", "/routes/route_1", `{"inbound_quarantine_malware":true,"inbound_unmatched_action":"reject"}`},
+		{"PUT", "/routes/route_1", `{"inbound_settings":{"inbound_unmatched_action":"spam_filter","inbound_quarantine_malware":false}}`},
+		{"PUT", "/routes/route_1", `{"name":"Support"}`},
+		{"GET", "/routes/route_1", ""},
+	}
+	if len(requests) != len(want) {
+		t.Fatal(len(requests))
+	}
+	for i, w := range want {
+		r := requests[i]
+		if r.Method != w.method || r.Path() != w.path || string(r.RawBody) != w.body {
+			t.Errorf("%d: %s %s %s, want %s %s %s", i, r.Method, r.Path(), r.RawBody, w.method, w.path, w.body)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+teamFixture {
+			t.Errorf("%d: %v", i, r.Header)
+		}
+	}
+}
+
+func TestMessageMalware(t *testing.T) {
+	bodies := []map[string]any{
+		{
+			"id":   "m1",
+			"type": "inbound",
+			"malware": map[string]any{
+				"signatures": []any{"Win.Trojan.Agent-1234", "Eicar-Signature"},
+				"detections": []any{
+					map[string]any{"signature": "Win.Trojan.Agent-1234", "kind": "trojan", "platform": "win", "family": "agent"},
+					map[string]any{"signature": "Eicar-Signature", "kind": "test", "platform": nil, "family": nil},
+				},
+			},
+		},
+		{"id": "m2", "type": "inbound"},
+		{"data": []any{map[string]any{"message_id": "m1", "event": "inbound_malware_detected", "metadata": map[string]any{}, "timestamp": "2026-12-01T09:00:00Z"}}, "next_cursor": nil},
+	}
+	client, _ := newTestClient(t, func(_ recorded, i int) *http.Response { return jsonResponse(200, bodies[i]) })
+	ctx := context.Background()
+
+	infected, err := client.Messages.Retrieve(ctx, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	malware := infected.Malware
+	if malware == nil || !reflect.DeepEqual(malware.Signatures, []string{"Win.Trojan.Agent-1234", "Eicar-Signature"}) || len(malware.Detections) != 2 {
+		t.Fatalf("%+v", malware)
+	}
+	trojan, eicar := malware.Detections[0], malware.Detections[1]
+	if trojan.Signature != "Win.Trojan.Agent-1234" || trojan.Kind != InboundMalwareKindTrojan || trojan.Platform == nil || *trojan.Platform != "win" || trojan.Family == nil || *trojan.Family != "agent" {
+		t.Fatalf("%+v", trojan)
+	}
+	if eicar.Kind != InboundMalwareKindTest || eicar.Platform != nil || eicar.Family != nil {
+		t.Fatalf("%+v", eicar)
+	}
+
+	clean, err := client.Messages.Retrieve(ctx, "m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clean.Malware != nil {
+		t.Fatalf("%+v", clean.Malware)
+	}
+
+	events, err := client.Messages.Events(ctx, "m1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events.Data) != 1 || events.Data[0].Event != MessageEventTypeInboundMalwareDetected {
+		t.Fatalf("%+v", events.Data)
+	}
+}
+
+func TestStatsComplaintRate(t *testing.T) {
+	totals := func(extra map[string]any) map[string]any {
+		values := map[string]any{"sent": 1000, "delivered": 990, "hard_bounced": 4, "spam_complaints": 2, "opened": nil, "clicked": nil}
+		for k, v := range extra {
+			values[k] = v
+		}
+		return map[string]any{"from": "2026-11-01", "to": "2026-11-30", "totals": values, "daily": []any{}}
+	}
+	bodies := []map[string]any{
+		totals(map[string]any{"complaint_rate": 0.002}),
+		totals(map[string]any{"complaint_rate": nil}),
+		totals(nil),
+	}
+	client, _ := newTestClient(t, func(_ recorded, i int) *http.Response { return jsonResponse(200, bodies[i]) })
+	ctx := context.Background()
+	query := GetStatsQuery{From: "2026-11-01", To: "2026-11-30"}
+
+	present, err := client.Stats.Retrieve(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rate, ok := present.Totals.ComplaintRate.Get(); !ok || rate != 0.002 || present.Totals.SpamComplaints != 2 {
+		t.Fatalf("%+v", present.Totals)
+	}
+	null, err := client.Stats.Retrieve(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !null.Totals.ComplaintRate.IsNull() {
+		t.Fatalf("%+v", null.Totals.ComplaintRate)
+	}
+	absent, err := client.Stats.Retrieve(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absent.Totals.ComplaintRate.IsSet() || absent.Totals.Delivered != 990 {
+		t.Fatalf("%+v", absent.Totals)
 	}
 }
 
