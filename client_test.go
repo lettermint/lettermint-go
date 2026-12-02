@@ -208,6 +208,7 @@ func TestTokensNeverShow(t *testing.T) {
 		"project API tokens": client.Projects.APITokens,
 		"tracking domain":    client.Projects.TrackingDomain,
 		"routes":             client.Routes,
+		"inbound rules":      client.Routes.InboundRules,
 		"stats":              client.Stats,
 		"suppressions":       client.Suppressions,
 		"team":               client.Team,

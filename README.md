@@ -277,6 +277,7 @@ html, err := client.Messages.HTML(ctx, "message-id")
 | `Projects.APITokens` | `List(ctx, projectID, …)`, `Iterate(ctx, projectID, …)`, `Create(ctx, projectID, …)`, `Delete(ctx, projectID, tokenID)` |
 | `Projects.TrackingDomain` | `Retrieve`, `Update`, `Delete`, `Verify` |
 | `Routes` | `List(ctx, projectID, …)`, `Iterate(ctx, projectID, …)`, `Create(ctx, projectID, …)`, `Retrieve`, `Update`, `Delete`, `VerifyInboundDomain` |
+| `Routes.InboundRules` | `List(ctx, routeID)`, `Create(ctx, routeID, …)`, `Update(ctx, routeID, ruleID, …)`, `Delete(ctx, routeID, ruleID)` |
 | `Stats` | `Retrieve` |
 | `Suppressions` | `List`, `Iterate`, `Create`, `Delete` |
 | `Team` | `Retrieve`, `Update`, `Usage`, `Roles`, `RetrieveRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `DuplicateRole` |
@@ -307,6 +308,24 @@ domain, err := client.Domains.Retrieve(ctx, "domain-id", nil)
 if transition, ok := domain.DkimTransition.Get(); ok && transition.State == lettermint.DkimTransitionPhaseReadyToActivate {
 	_, err = client.Domains.ActivateDkimUpgrade(ctx, "domain-id")
 }
+```
+
+`Routes.InboundRules` manages the inbound rules of an inbound route. A rule applies one action to messages whose From address matches one of its senders: an email address, or a domain together with its subdomains. Rules are checked in order, and the first matching rule decides. `InboundRuleActionAllow` skips the spam threshold, but only for senders that pass DMARC, or aligned DKIM or SPF. `InboundRuleActionQuarantine` holds the message in quarantine. `InboundRuleActionReject` refuses it during the SMTP transaction with a 550 reply; it is not stored or billed. Messages that no rule matches follow the route's `InboundUnmatchedAction` (`spam_filter` by default, `quarantine` or `reject`), which `Routes.Create` and `Routes.Update` set. `Update` replaces the senders of a rule when you pass `Senders`. A sender that is already in another rule with the same action returns a `*ValidationError`.
+
+```go
+rule, err := client.Routes.InboundRules.Create(ctx, "route-id", lettermint.CreateInboundRuleRequest{
+	Action:  lettermint.InboundRuleActionReject,
+	Senders: []string{"spam.example.com", "bulk@example.net"},
+})
+if err != nil {
+	return err
+}
+_, err = client.Routes.InboundRules.Update(ctx, "route-id", rule.Data.ID, lettermint.UpdateInboundRuleRequest{Position: lettermint.Ptr(1)})
+
+// Quarantine everything that no rule matches.
+_, err = client.Routes.Update(ctx, "route-id", lettermint.UpdateRouteData{
+	InboundUnmatchedAction: lettermint.Value(lettermint.InboundUnmatchedActionQuarantine),
+})
 ```
 
 `Projects.TrackingDomain` manages the custom domain that a project's open and click tracking links use. `Update` sets the domain; add a CNAME record for it that points to `CnameTarget`. Tracking links keep using the Lettermint tracking domain until the record is verified, which Lettermint checks in the background. `Verify` checks it now and returns a `*ValidationError` when the record is missing, points elsewhere or the DNS lookup failed; its `Body` then holds a `ProjectTrackingDomainVerificationResponse`. `Delete` goes back to the Lettermint tracking domain. Custom tracking domains need a plan that includes them.
