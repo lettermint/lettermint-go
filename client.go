@@ -186,7 +186,7 @@ func newClient(config clientConfig) (*Client, error) {
 		Domains:      &DomainsService{service{t, "DomainsService"}},
 		Messages:     &MessagesService{service{t, "MessagesService"}},
 		Projects:     &ProjectsService{service: service{t, "ProjectsService"}, ReportForwarding: &ReportForwardingService{service{t, "ReportForwardingService"}}, APITokens: &ProjectAPITokensService{service{t, "ProjectAPITokensService"}}, TrackingDomain: &TrackingDomainService{service{t, "TrackingDomainService"}}},
-		Routes:       &RoutesService{service{t, "RoutesService"}},
+		Routes:       &RoutesService{service: service{t, "RoutesService"}, InboundRules: &InboundRulesService{service{t, "InboundRulesService"}}},
 		Stats:        &StatsService{service{t, "StatsService"}},
 		Suppressions: &SuppressionsService{service{t, "SuppressionsService"}},
 		Team:         &TeamService{service: service{t, "TeamService"}, Members: &TeamMembersService{service{t, "TeamMembersService"}}, Invites: &TeamInvitesService{service{t, "TeamInvitesService"}}, APITokens: &TeamAPITokensService{service{t, "TeamAPITokensService"}}},

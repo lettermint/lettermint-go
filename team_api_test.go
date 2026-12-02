@@ -24,6 +24,7 @@ var testIDs = map[string]string{
 	"inviteId":      "invite/1",
 	"roleId":        "role/1",
 	"tokenId":       "token/1",
+	"ruleId":        "rule/1",
 }
 
 func id(name string) string { return testIDs[name] }
@@ -205,6 +206,22 @@ func operationCalls() map[operationKey]func(context.Context, *Client) error {
 			_, err := c.Routes.Create(ctx, id("projectId"), StoreRouteData{Name: "Inbound", RouteType: RouteTypeInbound})
 			return err
 		},
+		opListRouteInboundRules: func(ctx context.Context, c *Client) error {
+			_, err := c.Routes.InboundRules.List(ctx, id("routeId"))
+			return err
+		},
+		opCreateRouteInboundRule: func(ctx context.Context, c *Client) error {
+			_, err := c.Routes.InboundRules.Create(ctx, id("routeId"), CreateInboundRuleRequest{Action: InboundRuleActionReject, Senders: []string{"example.test"}})
+			return err
+		},
+		opUpdateRouteInboundRule: func(ctx context.Context, c *Client) error {
+			_, err := c.Routes.InboundRules.Update(ctx, id("routeId"), id("ruleId"), UpdateInboundRuleRequest{Position: Ptr(1)})
+			return err
+		},
+		opDeleteRouteInboundRule: func(ctx context.Context, c *Client) error {
+			_, err := c.Routes.InboundRules.Delete(ctx, id("routeId"), id("ruleId"))
+			return err
+		},
 		opVerifyRouteInboundDomain: func(ctx context.Context, c *Client) error {
 			_, err := c.Routes.VerifyInboundDomain(ctx, id("routeId"))
 			return err
@@ -347,19 +364,10 @@ func responseFor(key operationKey) *http.Response {
 	return jsonResponse(op.Response.Status[0], map[string]any{})
 }
 
-// pendingOperations have no SDK method yet. The inbound rule methods are
-// added by the next PR in this stack, which removes this list.
-var pendingOperations = map[operationKey]bool{
-	opListRouteInboundRules:  true,
-	opCreateRouteInboundRule: true,
-	opUpdateRouteInboundRule: true,
-	opDeleteRouteInboundRule: true,
-}
-
 func TestEveryOperationHasAMethod(t *testing.T) {
 	calls := operationCalls()
-	if len(operations) != 90 || len(calls)+len(pendingOperations) != len(operations) {
-		t.Fatalf("%d operations, %d calls, %d pending", len(operations), len(calls), len(pendingOperations))
+	if len(operations) != 90 || len(calls) != len(operations) {
+		t.Fatalf("%d operations, %d calls", len(operations), len(calls))
 	}
 	keys := make([]string, 0, len(operations))
 	for key := range operations {
@@ -369,12 +377,6 @@ func TestEveryOperationHasAMethod(t *testing.T) {
 	for _, k := range keys {
 		key := operationKey(k)
 		call, ok := calls[key]
-		if pendingOperations[key] {
-			if ok {
-				t.Errorf("%s has an SDK method; remove it from pendingOperations", key)
-			}
-			continue
-		}
 		if !ok {
 			t.Errorf("%s has no SDK method", key)
 			continue
@@ -1677,6 +1679,154 @@ func TestRouteInboundFilterSettings(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+teamFixture {
 			t.Errorf("%d: %v", i, r.Header)
 		}
+	}
+}
+
+func TestRouteInboundRules(t *testing.T) {
+	rule := map[string]any{
+		"id":       "rule/1",
+		"position": 1,
+		"action":   "reject",
+		"senders": []any{
+			map[string]any{"type": "domain", "value": "spam.example.test"},
+			map[string]any{"type": "email", "value": "bulk@example.test"},
+		},
+		"last_matched_at": nil,
+		"created_at":      "2026-12-01T09:00:00Z",
+	}
+	matched := map[string]any{"id": "rule/2", "position": 2, "action": "allow", "senders": []any{map[string]any{"type": "domain", "value": "partner.test"}}, "last_matched_at": "2026-12-02T08:00:00Z", "created_at": "2026-11-30T09:00:00Z"}
+	client, fake := newTestClient(t, func(r recorded, _ int) *http.Response {
+		switch r.Method {
+		case "GET":
+			return jsonResponse(200, map[string]any{"data": []any{rule, matched}})
+		case "POST":
+			return jsonResponse(201, map[string]any{"data": rule, "message": "The inbound rule has been created."})
+		case "PATCH":
+			return jsonResponse(200, map[string]any{"data": rule, "message": "The inbound rule has been updated."})
+		}
+		return jsonResponse(200, map[string]any{"message": "The inbound rule has been deleted."})
+	})
+	ctx := context.Background()
+
+	list, err := client.Routes.InboundRules.List(ctx, "route/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 2 {
+		t.Fatalf("%+v", list)
+	}
+	first, second := list.Data[0], list.Data[1]
+	if first.ID != "rule/1" || first.Position != 1 || first.Action != InboundRuleActionReject || first.LastMatchedAt != nil || first.CreatedAt != "2026-12-01T09:00:00Z" ||
+		!reflect.DeepEqual(first.Senders, []InboundRuleSender{{Type: InboundSenderTypeDomain, Value: "spam.example.test"}, {Type: InboundSenderTypeEmail, Value: "bulk@example.test"}}) {
+		t.Fatalf("%+v", first)
+	}
+	if second.Action != InboundRuleActionAllow || second.LastMatchedAt == nil || *second.LastMatchedAt != "2026-12-02T08:00:00Z" {
+		t.Fatalf("%+v", second)
+	}
+
+	created, err := client.Routes.InboundRules.Create(ctx, "route/1", CreateInboundRuleRequest{Action: InboundRuleActionReject, Senders: []string{"spam.example.test", "bulk@example.test"}, Position: Ptr(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Message != "The inbound rule has been created." || created.Data.ID != "rule/1" || len(created.Data.Senders) != 2 {
+		t.Fatalf("%+v", created)
+	}
+	if _, err := client.Routes.InboundRules.Create(ctx, "route/1", CreateInboundRuleRequest{Action: InboundRuleActionQuarantine, Senders: []string{"example.test"}}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := client.Routes.InboundRules.Update(ctx, "route/1", "rule/1", UpdateInboundRuleRequest{Action: Ptr(InboundRuleActionReject), Senders: []string{"spam.example.test"}, Position: Ptr(2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Message != "The inbound rule has been updated." || updated.Data.Action != InboundRuleActionReject {
+		t.Fatalf("%+v", updated)
+	}
+	if _, err := client.Routes.InboundRules.Update(ctx, "route/1", "rule/1", UpdateInboundRuleRequest{Position: Ptr(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Routes.InboundRules.Update(ctx, "route/1", "rule/1", UpdateInboundRuleRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := client.Routes.InboundRules.Delete(ctx, "route/1", "rule/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted.Message != "The inbound rule has been deleted." {
+		t.Fatalf("%+v", deleted)
+	}
+
+	requests := fake.all()
+	const rules = "https://api.lettermint.co/v1/routes/route%2F1/inbound-rules"
+	want := []struct{ method, url, body string }{
+		{"GET", rules, ""},
+		{"POST", rules, `{"action":"reject","senders":["spam.example.test","bulk@example.test"],"position":1}`},
+		{"POST", rules, `{"action":"quarantine","senders":["example.test"]}`},
+		{"PATCH", rules + "/rule%2F1", `{"action":"reject","senders":["spam.example.test"],"position":2}`},
+		{"PATCH", rules + "/rule%2F1", `{"position":1}`},
+		{"PATCH", rules + "/rule%2F1", `{}`},
+		{"DELETE", rules + "/rule%2F1", ""},
+	}
+	if len(requests) != len(want) {
+		t.Fatal(len(requests))
+	}
+	for i, w := range want {
+		r := requests[i]
+		if r.Method != w.method || r.URL.String() != w.url || string(r.RawBody) != w.body {
+			t.Errorf("%d: %s %s %s, want %s %s %s", i, r.Method, r.URL, r.RawBody, w.method, w.url, w.body)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+teamFixture || r.Header.Get("x-lettermint-token") != "" || r.Header.Get("Idempotency-Key") != "" {
+			t.Errorf("%d: %v", i, r.Header)
+		}
+		if (w.body != "") != (r.Header.Get("Content-Type") == "application/json") {
+			t.Errorf("%d: Content-Type %q", i, r.Header.Get("Content-Type"))
+		}
+	}
+
+	// An empty ID is rejected before a request.
+	_, err = client.Routes.InboundRules.List(ctx, "")
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Routes.InboundRules.List: routeId must be a non-empty string") {
+		t.Fatal(err)
+	}
+	_, err = client.Routes.InboundRules.Update(ctx, "route/1", "", UpdateInboundRuleRequest{})
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Routes.InboundRules.Update: ruleId must be a non-empty string") {
+		t.Fatal(err)
+	}
+	_, err = client.Routes.InboundRules.Delete(ctx, "", "rule/1")
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Routes.InboundRules.Delete: routeId must be a non-empty string") {
+		t.Fatal(err)
+	}
+	if len(fake.all()) != len(want) {
+		t.Fatal(len(fake.all()))
+	}
+
+	// Without a team token, no request is sent.
+	sendingOnly, _ := New(WithSendingToken(sendingFixture), WithHTTPClient(&http.Client{Transport: &fakeTransport{handle: func(recorded, int) *http.Response { return nil }}}))
+	_, err = sendingOnly.Routes.InboundRules.Create(ctx, "route_1", CreateInboundRuleRequest{Action: InboundRuleActionAllow, Senders: []string{"partner.test"}})
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Routes.InboundRules.Create needs a team token") {
+		t.Fatal(err)
+	}
+}
+
+func TestRouteInboundRulesErrors(t *testing.T) {
+	responses := []*http.Response{
+		jsonResponse(422, map[string]any{"message": "spam.example.test is already in another reject rule.", "errors": map[string]any{"senders.0": []any{"spam.example.test is already in another reject rule."}}}),
+		jsonResponse(404, map[string]any{"message": "Not found."}),
+		jsonResponse(403, map[string]any{"error": map[string]any{"code": "forbidden", "message": "This action is unauthorized."}}),
+	}
+	client, _ := newTestClient(t, func(_ recorded, i int) *http.Response { return responses[i] })
+	ctx := context.Background()
+
+	_, err := client.Routes.InboundRules.Create(ctx, "route_1", CreateInboundRuleRequest{Action: InboundRuleActionReject, Senders: []string{"spam.example.test"}})
+	if validation := mustAs[*ValidationError](t, err); validation.Status != 422 || len(validation.Errors["senders.0"]) != 1 {
+		t.Fatalf("%+v", validation)
+	}
+	_, err = client.Routes.InboundRules.Update(ctx, "route_1", "rule_9", UpdateInboundRuleRequest{Position: Ptr(1)})
+	if notFound := mustAs[*NotFoundError](t, err); notFound.Status != 404 {
+		t.Fatalf("%+v", notFound)
+	}
+	_, err = client.Routes.InboundRules.Delete(ctx, "route_1", "rule_1")
+	if permission := mustAs[*PermissionError](t, err); permission.Status != 403 {
+		t.Fatalf("%+v", permission)
 	}
 }
 
