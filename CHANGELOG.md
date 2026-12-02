@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v3.4.0 - 2026-12-02
+
+### What's Changed
+
+* ci: bump actions/create-github-app-token from 3.3.0 to 3.4.0 by @dependabot[bot] in https://github.com/lettermint/lettermint-go/pull/51
+* ci: bump stefanzweifel/changelog-updater-action from 1.12.0 to 1.13.3 by @dependabot[bot] in https://github.com/lettermint/lettermint-go/pull/50
+* ci: add a ci job that sums up the pull request checks by @bjarn in https://github.com/lettermint/lettermint-go/pull/52
+* feat: update Team API tokens by @bjarn in https://github.com/lettermint/lettermint-go/pull/53
+* feat: add DKIM upgrade and key rotation for domains by @bjarn in https://github.com/lettermint/lettermint-go/pull/54
+* feat: manage the custom tracking domain of a project by @bjarn in https://github.com/lettermint/lettermint-go/pull/55
+* feat: support inbound malware quarantine, unmatched action and complaint rate by @bjarn in https://github.com/lettermint/lettermint-go/pull/57
+* feat: manage the inbound rules of a route by @bjarn in https://github.com/lettermint/lettermint-go/pull/58
+
+**Full Changelog**: https://github.com/lettermint/lettermint-go/compare/v3.3.0...v3.4.0
+
 ## v3.3.0 - 2026-10-30
 
 ### What's Changed
