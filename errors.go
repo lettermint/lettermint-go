@@ -65,7 +65,7 @@ type APIError struct {
 	// Details is the decoded {"error": {"details"}} value, when the API sent one.
 	Details any
 	// Body is the raw JSON error body, or nil when it was empty. Decode it into
-	// ApiErrorBody or ValidationErrorBody when you need more.
+	// ApiErrorBody, ValidationErrorBody or IdempotencyError when you need more.
 	Body json.RawMessage
 }
 

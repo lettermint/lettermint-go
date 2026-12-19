@@ -57,6 +57,20 @@ func (s *DomainsService) UpdateProjects(ctx context.Context, domainID string, bo
 	return callJSON[DomainMutationResponse](ctx, s.t, opUpdateDomainProjects, callArgs{label: "Domains.UpdateProjects", path: []string{domainID}, body: body, options: requestOptions(options)})
 }
 
+// Reactivate reactivates an inactive domain. A domain becomes inactive when
+// it is not verified for 30 days: Lettermint then removes its DKIM records,
+// the domain cannot send, and DeactivatedAt is set. For a domain with managed
+// DKIM, reactivation creates two new DKIM CNAME records; update them in your
+// DNS, because the old targets no longer exist (Retrieve with
+// GetDomainQueryIncludeItemDNSRecords lists them). A domain with a DKIM TXT
+// record keeps its record. The domain then starts verification again, with a
+// new 30 days. An active domain is returned unchanged. The API returns a
+// *ValidationError (DOMAIN_REACTIVATION_UNAVAILABLE) when the domain cannot
+// be reactivated.
+func (s *DomainsService) Reactivate(ctx context.Context, domainID string, options ...RequestOption) (*DomainMutationResponse, error) {
+	return callJSON[DomainMutationResponse](ctx, s.t, opReactivateDomain, callArgs{label: "Domains.Reactivate", path: []string{domainID}, options: requestOptions(options)})
+}
+
 // StartDkimUpgrade moves a domain with a legacy_txt DKIM record to managed
 // DKIM. The response lists two new DKIM CNAME records: add them to your DNS.
 // The current DKIM TXT record keeps signing until the upgrade completes. When
