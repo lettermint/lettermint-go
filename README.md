@@ -270,7 +270,7 @@ html, err := client.Messages.HTML(ctx, "message-id")
 
 | Field | Methods |
 | --- | --- |
-| `Domains` | `List`, `Iterate`, `Create`, `Retrieve`, `Delete`, `VerifyDNSRecords`, `VerifyDNSRecord`, `UpdateProjects`, `StartDkimUpgrade`, `ActivateDkimUpgrade`, `CancelDkimUpgrade`, `RotateDkimKey` |
+| `Domains` | `List`, `Iterate`, `Create`, `Retrieve`, `Delete`, `VerifyDNSRecords`, `VerifyDNSRecord`, `UpdateProjects`, `Reactivate`, `StartDkimUpgrade`, `ActivateDkimUpgrade`, `CancelDkimUpgrade`, `RotateDkimKey` |
 | `Messages` | `List`, `Iterate`, `Retrieve`, `Events`, `IterateEvents`, `Source`, `HTML`, `Text`, `Reschedule`, `Cancel`, `Process`, `Resend` |
 | `Projects` | `List`, `Iterate`, `Create`, `Retrieve`, `Update`, `Delete`, `RotateToken` |
 | `Projects.ReportForwarding` | `Retrieve`, `Update`, `Delete`, `Verify`, `ResendCode` |
@@ -289,6 +289,21 @@ html, err := client.Messages.HTML(ctx, "message-id")
 | (client) | `Ping`, `Analytics`, `AnalyticsPages`, `BlockedFileTypes` |
 
 `Webhooks.Deliveries.Retry` sends a delivery's original payload to the webhook again now, and returns a `*ConflictError` when the delivery cannot be retried.
+
+A domain that is not verified for 30 days becomes inactive: it cannot send, its DKIM records are removed, and `DeactivatedAt` on the domain is set. `Domains.Reactivate` reactivates it and starts verification again, with a new 30 days. A domain with managed DKIM gets two new DKIM CNAME records, which you update in your DNS (the old targets no longer exist); a domain with a DKIM TXT record keeps its record. An active domain is returned unchanged. When the domain cannot be reactivated, the API returns a `*ValidationError` with `Code` `DOMAIN_REACTIVATION_UNAVAILABLE`.
+
+```go
+domain, err := client.Domains.Retrieve(ctx, "domain-id", nil)
+if err != nil {
+	return err
+}
+if deactivatedAt, inactive := domain.DeactivatedAt.Get(); inactive {
+	fmt.Println("inactive since", deactivatedAt)
+	_, err = client.Domains.Reactivate(ctx, domain.ID)
+}
+```
+
+When you create a domain, `DkimSelectorPrefix` chooses the prefix of its two DKIM selectors: `lettermint.Value("acme")` gives `acme1._domainkey` and `acme2._domainkey`. It cannot be changed later.
 
 `Domains.StartDkimUpgrade` moves a domain with a legacy DKIM TXT record (`DkimModeLegacyTxt`) to managed DKIM. The response lists two new DKIM CNAME records to add to your DNS; the TXT record keeps signing until the upgrade completes. `DkimTransition` on the domain shows the progress. When its `State` is `DkimTransitionPhaseReadyToActivate`, `Domains.ActivateDkimUpgrade` starts a grace period in which both keys are published, and the upgrade completes at `CompletesAfter`. `Domains.CancelDkimUpgrade` cancels an upgrade before its grace period. `Domains.RotateDkimKey` replaces the key of a domain with managed DKIM early; no DNS change is needed. The API returns a `*ValidationError` with a `Code` such as `DKIM_UPGRADE_NOT_READY` when the domain is not in the right state.
 
@@ -604,7 +619,7 @@ If the headers are not at hand, call `webhook.VerifySignature(rawBody, signature
 
 ## Types
 
-Request and response types are generated from the Lettermint API specification, for example `SendMailRequest`, `SendMailResponse`, `DomainData` and `ListDomainsResponse` (an alias of `CursorPage[DomainListData]`). Enums are open string types (`MessageStatus`, `WebhookEvent`, …) with a constant per known value; values the API adds later decode unchanged, so give `switch` statements a `default` branch. The API's error bodies are `ApiErrorBody` and `ValidationErrorBody`.
+Request and response types are generated from the Lettermint API specification, for example `SendMailRequest`, `SendMailResponse`, `DomainData` and `ListDomainsResponse` (an alias of `CursorPage[DomainListData]`). Enums are open string types (`MessageStatus`, `WebhookEvent`, …) with a constant per known value; values the API adds later decode unchanged, so give `switch` statements a `default` branch. The API's error bodies are `ApiErrorBody` and `ValidationErrorBody`, and `IdempotencyError` for a rejected `Idempotency-Key` (`IDEMPOTENCY_CONFLICT` or `INVALID_IDEMPOTENCY_KEY`).
 
 | Property in the API | Go field |
 | --- | --- |
