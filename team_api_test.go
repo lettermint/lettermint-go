@@ -247,6 +247,10 @@ func operationCalls() map[operationKey]func(context.Context, *Client) error {
 			_, err := c.Webhooks.Test(ctx, id("webhookId"))
 			return err
 		},
+		opReactivateDomain: func(ctx context.Context, c *Client) error {
+			_, err := c.Domains.Reactivate(ctx, id("domainId"))
+			return err
+		},
 		opStartDomainDkimUpgrade: func(ctx context.Context, c *Client) error {
 			_, err := c.Domains.StartDkimUpgrade(ctx, id("domainId"))
 			return err
@@ -364,9 +368,14 @@ func responseFor(key operationKey) *http.Response {
 	return jsonResponse(op.Response.Status[0], map[string]any{})
 }
 
+// bodyPending lists operations whose optional request body no method sends
+// yet. Webhooks.Test sends no body; the method that sends TestWebhookData is
+// added by the next PR, which removes this list.
+var bodyPending = map[operationKey]bool{opTestWebhook: true}
+
 func TestEveryOperationHasAMethod(t *testing.T) {
 	calls := operationCalls()
-	if len(operations) != 90 || len(calls) != len(operations) {
+	if len(operations) != 91 || len(calls) != len(operations) {
 		t.Fatalf("%d operations, %d calls", len(operations), len(calls))
 	}
 	keys := make([]string, 0, len(operations))
@@ -406,7 +415,11 @@ func TestEveryOperationHasAMethod(t *testing.T) {
 			} else if r.Header.Get("Authorization") != "Bearer "+teamFixture || r.Header.Get("x-lettermint-token") != "" {
 				t.Fatal(r.Header)
 			}
-			if (op.Request != nil) != (len(r.RawBody) > 0) {
+			if bodyPending[key] {
+				if op.Request == nil || op.Request.Required || len(r.RawBody) > 0 {
+					t.Fatalf("pending body: request body %q for %v", r.RawBody, op.Request)
+				}
+			} else if (op.Request != nil) != (len(r.RawBody) > 0) {
 				t.Fatalf("request body %q for %v", r.RawBody, op.Request)
 			}
 		})
@@ -1444,6 +1457,134 @@ func TestDomainsDkimTransitionErrors(t *testing.T) {
 	}
 }
 
+func TestDomainsReactivate(t *testing.T) {
+	reactivated := map[string]any{
+		"id":                   "domain/1",
+		"domain":               "acme.test",
+		"dkim_mode":            "managed_cname",
+		"dkim_selector_prefix": "acme",
+		"rotation_ready":       false,
+		"status_changed_at":    "2026-12-19T09:00:00Z",
+		"deactivated_at":       nil,
+		"created_at":           "2026-10-01T09:00:00Z",
+	}
+	responses := []*http.Response{
+		jsonResponse(200, map[string]any{"data": reactivated, "message": "The domain has been reactivated."}),
+		jsonResponse(422, map[string]any{"error": map[string]any{"code": "DOMAIN_REACTIVATION_UNAVAILABLE", "message": "The domain cannot be reactivated."}}),
+		jsonResponse(404, map[string]any{"error": map[string]any{"code": "RESOURCE_NOT_FOUND", "message": "Not found."}}),
+	}
+	client, fake := newTestClient(t, func(_ recorded, i int) *http.Response { return responses[i] })
+	ctx := context.Background()
+
+	resp, err := client.Domains.Reactivate(ctx, "domain/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message != "The domain has been reactivated." || resp.Data.ID != "domain/1" || resp.Data.DkimMode != DkimModeManagedCname ||
+		!resp.Data.DeactivatedAt.IsNull() || resp.Data.DkimSelectorPrefix == nil || *resp.Data.DkimSelectorPrefix != "acme" {
+		t.Fatalf("%+v", resp)
+	}
+	r := fake.all()[0]
+	if r.Method != "POST" || r.URL.String() != "https://api.lettermint.co/v1/domains/domain%2F1/reactivate" {
+		t.Fatalf("%s %s", r.Method, r.URL)
+	}
+	if len(r.RawBody) != 0 || r.Header.Get("Content-Type") != "" || r.Header.Get("Idempotency-Key") != "" {
+		t.Fatalf("%q %v", r.RawBody, r.Header)
+	}
+	if r.Header.Get("Authorization") != "Bearer "+teamFixture || r.Header.Get("x-lettermint-token") != "" {
+		t.Fatal(r.Header)
+	}
+
+	_, err = client.Domains.Reactivate(ctx, "domain_1")
+	if validation := mustAs[*ValidationError](t, err); validation.Status != 422 || validation.Code != "DOMAIN_REACTIVATION_UNAVAILABLE" {
+		t.Fatalf("%+v", validation)
+	}
+	_, err = client.Domains.Reactivate(ctx, "domain_1")
+	if notFound := mustAs[*NotFoundError](t, err); notFound.Status != 404 || notFound.Code != "RESOURCE_NOT_FOUND" {
+		t.Fatalf("%+v", notFound)
+	}
+
+	// An empty ID is rejected before a request.
+	_, err = client.Domains.Reactivate(ctx, "")
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Domains.Reactivate: domainId must be a non-empty string") {
+		t.Fatal(err)
+	}
+	if len(fake.all()) != 3 {
+		t.Fatal(len(fake.all()))
+	}
+
+	// Without a team token, no request is sent.
+	sendingOnly, _ := New(WithSendingToken(sendingFixture), WithHTTPClient(&http.Client{Transport: &fakeTransport{handle: func(recorded, int) *http.Response { return nil }}}))
+	_, err = sendingOnly.Domains.Reactivate(ctx, "domain_1")
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Domains.Reactivate needs a team token") {
+		t.Fatal(err)
+	}
+}
+
+func TestDomainsDeactivationAndSelectorPrefix(t *testing.T) {
+	client, fake := newTestClient(t, func(r recorded, _ int) *http.Response {
+		if r.Method == "POST" {
+			return jsonResponse(201, map[string]any{"id": "domain_1", "domain": "acme.test", "dkim_mode": "managed_cname", "dkim_selector_prefix": "acme", "rotation_ready": false, "status_changed_at": nil, "created_at": "2026-12-19T09:00:00Z"})
+		}
+		if strings.HasSuffix(r.Path(), "/domains") {
+			return jsonResponse(200, map[string]any{"data": []any{
+				map[string]any{"id": "domain_1", "domain": "acme.test", "status": "failed_verification", "dkim_mode": "managed_cname", "status_changed_at": nil, "deactivated_at": "2026-12-01T09:00:00Z", "created_at": "2026-10-01T09:00:00Z"},
+				map[string]any{"id": "domain_2", "domain": "beta.test", "status": "verified", "dkim_mode": "managed_cname", "status_changed_at": nil, "created_at": "2026-10-01T09:00:00Z"},
+			}, "next_cursor": nil})
+		}
+		return jsonResponse(200, map[string]any{"id": "domain_1", "domain": "acme.test", "dkim_mode": "legacy_txt", "rotation_ready": false, "status_changed_at": nil, "deactivated_at": "2026-12-01T09:00:00Z", "created_at": "2026-10-01T09:00:00Z"})
+	})
+	ctx := context.Background()
+
+	created, err := client.Domains.Create(ctx, StoreDomainData{Domain: "acme.test", DkimSelectorPrefix: Value("acme")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.DkimSelectorPrefix == nil || *created.DkimSelectorPrefix != "acme" || created.DeactivatedAt.IsSet() {
+		t.Fatalf("%+v", created)
+	}
+	if _, err := client.Domains.Create(ctx, StoreDomainData{Domain: "beta.test"}); err != nil {
+		t.Fatal(err)
+	}
+	domain, err := client.Domains.Retrieve(ctx, "domain_1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := domain.DeactivatedAt.Get(); !ok || at != "2026-12-01T09:00:00Z" || domain.DkimSelectorPrefix != nil {
+		t.Fatalf("%+v", domain)
+	}
+	page, err := client.Domains.List(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := page.Data[0].DeactivatedAt.Get(); !ok || at != "2026-12-01T09:00:00Z" || page.Data[1].DeactivatedAt.IsSet() {
+		t.Fatalf("%+v", page.Data)
+	}
+
+	requests := fake.all()
+	if string(requests[0].RawBody) != `{"domain":"acme.test","dkim_selector_prefix":"acme"}` || string(requests[1].RawBody) != `{"domain":"beta.test"}` {
+		t.Fatalf("%s / %s", requests[0].RawBody, requests[1].RawBody)
+	}
+}
+
+func TestWebhookExceptScopes(t *testing.T) {
+	client, fake := newTestClient(t, func(recorded, int) *http.Response { return jsonResponse(200, map[string]any{}) })
+	ctx := context.Background()
+	if _, err := client.Webhooks.Create(ctx, StoreWebhookData{Name: "Hook", URL: "https://example.test/hook", Events: []WebhookEvent{WebhookEventMessageSent}, Scope: Value(WebhookScopeExceptProjects), ProjectIDs: []string{"project_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Webhooks.Update(ctx, "webhook_1", UpdateWebhookData{Scope: Ptr(WebhookScopeExceptRoutes), RouteIDs: []string{"route_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	requests := fake.all()
+	if !strings.Contains(string(requests[0].RawBody), `"scope":"except_projects","project_ids":["project_1"]`) {
+		t.Fatalf("%s", requests[0].RawBody)
+	}
+	if string(requests[1].RawBody) != `{"scope":"except_routes","route_ids":["route_1"]}` {
+		t.Fatalf("%s", requests[1].RawBody)
+	}
+}
+
 func TestProjectTrackingDomain(t *testing.T) {
 	unverified := map[string]any{
 		"domain":               "track.acme.test",
@@ -1662,8 +1803,8 @@ func TestRouteInboundFilterSettings(t *testing.T) {
 
 	requests := fake.all()
 	want := []struct{ method, path, body string }{
-		{"POST", "/projects/project_1/routes", `{"name":"Support","route_type":"inbound","inbound_quarantine_malware":false,"inbound_unmatched_action":"quarantine"}`},
-		{"PUT", "/routes/route_1", `{"inbound_quarantine_malware":true,"inbound_unmatched_action":"reject"}`},
+		{"POST", "/projects/project_1/routes", `{"name":"Support","route_type":"inbound","inbound_unmatched_action":"quarantine","inbound_quarantine_malware":false}`},
+		{"PUT", "/routes/route_1", `{"inbound_unmatched_action":"reject","inbound_quarantine_malware":true}`},
 		{"PUT", "/routes/route_1", `{"inbound_settings":{"inbound_unmatched_action":"spam_filter","inbound_quarantine_malware":false}}`},
 		{"PUT", "/routes/route_1", `{"name":"Support"}`},
 		{"GET", "/routes/route_1", ""},

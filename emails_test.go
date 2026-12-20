@@ -75,6 +75,44 @@ func TestIdempotencyKeyIsPerCall(t *testing.T) {
 	}
 }
 
+func TestIdempotencyErrors(t *testing.T) {
+	responses := []*http.Response{
+		jsonResponse(409, map[string]any{
+			"error":   map[string]any{"code": "IDEMPOTENCY_CONFLICT", "message": "A request with this key is still being processed.", "details": map[string]any{"reason": "concurrent_idempotent_requests", "outcome_unknown": false}},
+			"message": "A request with this key is still being processed.",
+		}),
+		jsonResponse(422, map[string]any{
+			"error":   map[string]any{"code": "INVALID_IDEMPOTENCY_KEY", "message": "The key is too long."},
+			"message": "The key is too long.",
+		}),
+	}
+	client, _ := newTestClient(t, func(_ recorded, i int) *http.Response { return responses[i] })
+	ctx := context.Background()
+
+	_, err := client.Emails.Send(ctx, minimal(), WithIdempotencyKey("order-123"))
+	conflict := mustAs[*ConflictError](t, err)
+	if conflict.Status != 409 || conflict.Code != "IDEMPOTENCY_CONFLICT" {
+		t.Fatalf("%+v", conflict)
+	}
+	var body IdempotencyError
+	if err := json.Unmarshal(conflict.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Details == nil || body.Error.Details.Reason != IdempotencyConflictReasonConcurrentIdempotentRequests || body.Error.Details.OutcomeUnknown {
+		t.Fatalf("%+v", body)
+	}
+
+	_, err = client.Emails.Send(ctx, minimal(), WithIdempotencyKey("order-124"))
+	invalid := mustAs[*ValidationError](t, err)
+	if invalid.Code != "INVALID_IDEMPOTENCY_KEY" {
+		t.Fatalf("%+v", invalid)
+	}
+	body = IdempotencyError{}
+	if err := json.Unmarshal(invalid.Body, &body); err != nil || body.Error.Code != "INVALID_IDEMPOTENCY_KEY" || body.Error.Details != nil {
+		t.Fatalf("%+v %v", body, err)
+	}
+}
+
 func TestSendValidatesTagsBeforeAnyRequest(t *testing.T) {
 	client, fake := newTestClient(t, accepted)
 	_, err := client.Emails.Send(context.Background(), SendMailRequest{From: "a", To: []string{"b"}, Subject: "x", Tags: []MessageTagInput{{Name: "not valid!", Value: "x"}}})
