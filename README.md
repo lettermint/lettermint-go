@@ -284,11 +284,20 @@ html, err := client.Messages.HTML(ctx, "message-id")
 | `Team.Members` | `List`, `Iterate`, `Retrieve`, `UpdateAssignment`, `Remove` |
 | `Team.Invites` | `List`, `Iterate`, `Retrieve`, `Create`, `Update`, `Revoke` |
 | `Team.APITokens` | `List`, `Iterate`, `Create`, `Update`, `Delete` |
-| `Webhooks` | `List`, `Iterate`, `Create`, `Retrieve`, `Update`, `Delete`, `Test`, `RegenerateSecret` |
+| `Webhooks` | `List`, `Iterate`, `Create`, `Retrieve`, `Update`, `Delete`, `Test`, `TestEvent`, `RegenerateSecret` |
 | `Webhooks.Deliveries` | `List(ctx, webhookID, …)`, `Iterate(ctx, webhookID, …)`, `Retrieve(ctx, webhookID, deliveryID)`, `Retry(ctx, webhookID, deliveryID)` |
 | (client) | `Ping`, `Analytics`, `AnalyticsPages`, `BlockedFileTypes` |
 
 `Webhooks.Deliveries.Retry` sends a delivery's original payload to the webhook again now, and returns a `*ConflictError` when the delivery cannot be retried.
+
+`Webhooks.Test` sends a `webhook.test` delivery. `Webhooks.TestEvent` sends a sample of one of the webhook's events instead: `Event` chooses the event and `Email` the address in it (the recipient of an outbound message event, the sender of an inbound event, or the suppressed address of a suppression event). A sample has the shape of the real event, sample values, `"test": true` and IDs that do not exist in Lettermint.
+
+```go
+_, err = client.Webhooks.TestEvent(ctx, "webhook-id", lettermint.TestWebhookData{
+	Event: lettermint.Ptr(lettermint.WebhookEventMessageDelivered),
+	Email: lettermint.Value("jane@example.com"),
+})
+```
 
 A domain that is not verified for 30 days becomes inactive: it cannot send, its DKIM records are removed, and `DeactivatedAt` on the domain is set. `Domains.Reactivate` reactivates it and starts verification again, with a new 30 days. A domain with managed DKIM gets two new DKIM CNAME records, which you update in your DNS (the old targets no longer exist); a domain with a DKIM TXT record keeps its record. An active domain is returned unchanged. When the domain cannot be reactivated, the API returns a `*ValidationError` with `Code` `DOMAIN_REACTIVATION_UNAVAILABLE`.
 

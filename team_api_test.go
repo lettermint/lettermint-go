@@ -244,7 +244,7 @@ func operationCalls() map[operationKey]func(context.Context, *Client) error {
 			return err
 		},
 		opTestWebhook: func(ctx context.Context, c *Client) error {
-			_, err := c.Webhooks.Test(ctx, id("webhookId"))
+			_, err := c.Webhooks.TestEvent(ctx, id("webhookId"), TestWebhookData{})
 			return err
 		},
 		opReactivateDomain: func(ctx context.Context, c *Client) error {
@@ -368,11 +368,6 @@ func responseFor(key operationKey) *http.Response {
 	return jsonResponse(op.Response.Status[0], map[string]any{})
 }
 
-// bodyPending lists operations whose optional request body no method sends
-// yet. Webhooks.Test sends no body; the method that sends TestWebhookData is
-// added by the next PR, which removes this list.
-var bodyPending = map[operationKey]bool{opTestWebhook: true}
-
 func TestEveryOperationHasAMethod(t *testing.T) {
 	calls := operationCalls()
 	if len(operations) != 91 || len(calls) != len(operations) {
@@ -415,11 +410,7 @@ func TestEveryOperationHasAMethod(t *testing.T) {
 			} else if r.Header.Get("Authorization") != "Bearer "+teamFixture || r.Header.Get("x-lettermint-token") != "" {
 				t.Fatal(r.Header)
 			}
-			if bodyPending[key] {
-				if op.Request == nil || op.Request.Required || len(r.RawBody) > 0 {
-					t.Fatalf("pending body: request body %q for %v", r.RawBody, op.Request)
-				}
-			} else if (op.Request != nil) != (len(r.RawBody) > 0) {
+			if (op.Request != nil) != (len(r.RawBody) > 0) {
 				t.Fatalf("request body %q for %v", r.RawBody, op.Request)
 			}
 		})
@@ -1582,6 +1573,82 @@ func TestWebhookExceptScopes(t *testing.T) {
 	}
 	if string(requests[1].RawBody) != `{"scope":"except_routes","route_ids":["route_1"]}` {
 		t.Fatalf("%s", requests[1].RawBody)
+	}
+}
+
+func TestWebhooksTestSamples(t *testing.T) {
+	client, fake := newTestClient(t, func(_ recorded, i int) *http.Response {
+		if i == 5 {
+			return jsonResponse(404, map[string]any{"error": map[string]any{"code": "RESOURCE_NOT_FOUND", "message": "Not found."}})
+		}
+		return jsonResponse(200, map[string]any{"message": "Test webhook queued for delivery", "delivery_id": "delivery_1"})
+	})
+	ctx := context.Background()
+
+	resp, err := client.Webhooks.Test(ctx, "webhook/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message != "Test webhook queued for delivery" || resp.DeliveryID != "delivery_1" {
+		t.Fatalf("%+v", resp)
+	}
+	for _, body := range []TestWebhookData{
+		{Event: Ptr(WebhookEventMessageDelivered)},
+		{Event: Ptr(WebhookEventMessageInbound), Email: Value("sender@example.test")},
+		{Email: Null[string]()},
+		{},
+	} {
+		if _, err := client.Webhooks.TestEvent(ctx, "webhook/1", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = client.Webhooks.TestEvent(ctx, "webhook/1", TestWebhookData{Event: Ptr(WebhookEventMessageSent)})
+	if notFound := mustAs[*NotFoundError](t, err); notFound.Status != 404 || notFound.Code != "RESOURCE_NOT_FOUND" {
+		t.Fatalf("%+v", notFound)
+	}
+
+	requests := fake.all()
+	want := []string{
+		``,
+		`{"event":"message.delivered"}`,
+		`{"event":"message.inbound","email":"sender@example.test"}`,
+		`{"email":null}`,
+		`{}`,
+		`{"event":"message.sent"}`,
+	}
+	if len(requests) != len(want) {
+		t.Fatal(len(requests))
+	}
+	for i, body := range want {
+		r := requests[i]
+		if r.Method != "POST" || r.URL.String() != "https://api.lettermint.co/v1/webhooks/webhook%2F1/test" {
+			t.Errorf("%d: %s %s", i, r.Method, r.URL)
+		}
+		if string(r.RawBody) != body {
+			t.Errorf("%d: body %s, want %s", i, r.RawBody, body)
+		}
+		if (body == "") != (r.Header.Get("Content-Type") == "") {
+			t.Errorf("%d: Content-Type %q", i, r.Header.Get("Content-Type"))
+		}
+		if r.Header.Get("Authorization") != "Bearer "+teamFixture || r.Header.Get("x-lettermint-token") != "" || r.Header.Get("Idempotency-Key") != "" {
+			t.Errorf("%d: %v", i, r.Header)
+		}
+	}
+
+	// An empty ID is rejected before a request.
+	_, err = client.Webhooks.TestEvent(ctx, "", TestWebhookData{})
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Webhooks.TestEvent: webhookId must be a non-empty string") {
+		t.Fatal(err)
+	}
+	if len(fake.all()) != len(want) {
+		t.Fatal(len(fake.all()))
+	}
+
+	// Without a team token, no request is sent.
+	sendingOnly, _ := New(WithSendingToken(sendingFixture), WithHTTPClient(&http.Client{Transport: &fakeTransport{handle: func(recorded, int) *http.Response { return nil }}}))
+	_, err = sendingOnly.Webhooks.TestEvent(ctx, "webhook_1", TestWebhookData{Event: Ptr(WebhookEventMessageSent)})
+	if !strings.Contains(mustAs[*ConfigError](t, err).Message, "Webhooks.TestEvent needs a team token") {
+		t.Fatal(err)
 	}
 }
 

@@ -45,9 +45,22 @@ func (s *WebhooksService) Delete(ctx context.Context, webhookID string, options 
 	return callJSON[MessageResponse](ctx, s.t, opDeleteWebhook, callArgs{label: "Webhooks.Delete", path: []string{webhookID}, options: requestOptions(options)})
 }
 
-// Test sends a webhook.test delivery.
+// Test sends a webhook.test delivery. It sends no request body; to send a
+// sample of one of the webhook's events, use TestEvent.
 func (s *WebhooksService) Test(ctx context.Context, webhookID string, options ...RequestOption) (*TestWebhookResponse, error) {
 	return callJSON[TestWebhookResponse](ctx, s.t, opTestWebhook, callArgs{label: "Webhooks.Test", path: []string{webhookID}, options: requestOptions(options)})
+}
+
+// TestEvent sends a test delivery with a sample of an event. body.Event is
+// webhook.test or one of the webhook's events; body.Email chooses the address
+// in the sample: the recipient of an outbound message event, the sender of an
+// inbound event, or the suppressed address of a suppression event (ignored
+// for events without an address). A sample has the shape of the real event,
+// sample values, "test": true and IDs that do not exist in Lettermint. An
+// empty TestWebhookData sends a webhook.test delivery, like Test. The API
+// answers invalid input with a *ValidationError.
+func (s *WebhooksService) TestEvent(ctx context.Context, webhookID string, body TestWebhookData, options ...RequestOption) (*TestWebhookResponse, error) {
+	return callJSON[TestWebhookResponse](ctx, s.t, opTestWebhook, callArgs{label: "Webhooks.TestEvent", path: []string{webhookID}, body: body, options: requestOptions(options)})
 }
 
 // RegenerateSecret replaces the signing secret. The response holds the new
